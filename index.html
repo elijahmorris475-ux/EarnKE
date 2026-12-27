@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EarnKE</title>
+<style>
+body{font-family:Arial,sans-serif;background:#0b1220;color:#fff;margin:0;padding:16px}
+.card{background:#16213a;padding:16px;border-radius:14px;margin:12px 0}
+input,button{width:100%;padding:13px;margin:6px 0;border:0;border-radius:10px;box-sizing:border-box}
+button{background:#00c853;color:#fff;font-weight:bold}
+button.red{background:#d32f2f} button.blue{background:#1976d2}
+.hidden{display:none}.small{font-size:13px;opacity:.85}
+</style>
+</head>
+<body>
+<h1>💰 EarnKE</h1>
+
+<div id="loginBox" class="card">
+<h3>Login / Register</h3>
+<input id="email" type="email" placeholder="Email">
+<input id="password" type="password" placeholder="Password">
+<button onclick="register()">Register</button>
+<button class="blue" onclick="login()">Login</button>
+<button onclick="googleLogin()">Continue with Google</button>
+<p id="msg" class="small"></p>
+</div>
+
+<div id="app" class="hidden">
+<div class="card">
+<h3 id="welcome"></h3>
+<h2>Balance: KES <span id="balance">0</span></h2>
+<button class="red" onclick="logout()">Logout</button>
+</div>
+
+<div class="card">
+<h3>🛒 Shop</h3>
+<div id="products">Loading...</div>
+</div>
+
+<div class="card">
+<h3>📤 Withdraw to M-Pesa</h3>
+<input id="phone" placeholder="M-Pesa number e.g. 0712345678">
+<input id="amount" type="number" placeholder="Amount KES">
+<button onclick="withdraw()">Request Withdrawal</button>
+</div>
+
+<div id="admin" class="card hidden">
+<h2>👑 Admin Panel</h2>
+
+<h3>Add Product</h3>
+<input id="pName" placeholder="Product name">
+<input id="pPrice" type="number" placeholder="Price KES">
+<input id="pStock" type="number" placeholder="Stock">
+<button onclick="addProduct()">Add Product</button>
+
+<h3>Users</h3>
+<div id="users"></div>
+
+<h3>Withdrawals</h3>
+<div id="withdrawals"></div>
+
+<h3>Orders</h3>
+<div id="orders"></div>
+</div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyAt55rfFQaf4cnLUxBDsTPBaE5SfH2YXlk",
+  authDomain: "earn-ke.firebaseapp.com",
+  projectId: "earn-ke",
+  storageBucket: "earn-ke.firebasestorage.app",
+  messagingSenderId: "89953534835",
+  appId: "1:89953534835:web:498624c20af6fe1339bb06",
+  measurementId: "G-MV7B6M49W1"
+};
+const ADMIN_EMAIL = "elijahmorris475@gmail.com";
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.firestore();
+let me = null, myData = null;
+
+const $ = id => document.getElementById(id);
+const showMsg = t => $("msg").textContent = t;
+
+async function register(){
+  try{ await auth.createUserWithEmailAndPassword($("email").value,$("password").value); }
+  catch(e){ showMsg(e.message); }
+}
+async function login(){
+  try{ await auth.signInWithEmailAndPassword($("email").value,$("password").value); }
+  catch(e){ showMsg(e.message); }
+}
+async function googleLogin(){
+  try{ await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()); }
+  catch(e){ showMsg(e.message); }
+}
+function logout(){ auth.signOut(); }
+
+auth.onAuthStateChanged(async user => {
+  me = user;
+  $("loginBox").classList.toggle("hidden", !!user);
+  $("app").classList.toggle("hidden", !user);
+  if(!user) return;
+
+  const ref = db.collection("users").doc(user.uid);
+  const snap = await ref.get();
+  if(!snap.exists){
+    await ref.set({email:user.email,balance:0,blocked:false,createdAt:Date.now()});
+  }
+  ref.onSnapshot(s => {
+    myData = s.data();
+    $("welcome").textContent = "Karibu " + user.email;
+    $("balance").textContent = myData.balance || 0;
+    if(myData.blocked) alert("Account yako imeblockiwa na Admin.");
+  });
+
+  loadProducts();
+  if(user.email === ADMIN_EMAIL){
+    $("admin").classList.remove("hidden");
+    loadAdmin();
+  }
+});
+
+function loadProducts(){
+  db.collection("products").onSnapshot(snap => {
+    $("products").innerHTML = snap.empty ? "Hakuna bidhaa bado." : "";
+    snap.forEach(doc => {
+      const p = doc.data();
+      $("products").innerHTML += `
+        <div class="card">
+          <b>${p.name}</b><br>
+          KES ${p.price} | Stock: ${p.stock}<br>
+          <button onclick="buy('${doc.id}','${p.name}',${p.price})">Buy</button>
+        </div>`;
+    });
+  });
+}
+
+async function buy(id,name,price){
+  if(myData.blocked) return alert("Umeblockiwa.");
+  if((myData.balance||0) < price) return alert("Balance haitoshi.");
+  await db.collection("users").doc(me.uid).update({balance:myData.balance-price});
+  await db.collection("orders").add({
+    userId:me.uid,email:me.email,productId:id,product:name,
+    price:price,status:"paid",createdAt:Date.now()
+  });
+  alert("Umenunua " + name);
+}
+
+async function withdraw(){
+  const amount = Number($("amount").value);
+  const phone = $("phone").value.trim();
+  if(!phone || amount <= 0) return alert("Weka number na amount sahihi.");
+  if((myData.balance||0) < amount) return alert("Balance haitoshi.");
+  await db.collection("users").doc(me.uid).update({balance:myData.balance-amount});
+  await db.collection("withdrawals").add({
+    userId:me.uid,email:me.email,phone:phone,amount:amount,
+    status:"pending",createdAt:Date.now()
+  });
+  alert("Withdrawal imetumwa, subiri Admin a-approve.");
+}
+
+async function addProduct(){
+  await db.collection("products").add({
+    name:$("pName").value,
+    price:Number($("pPrice").value),
+    stock:Number($("pStock").value)
+  });
+  alert("Product imeongezwa.");
+}
+
+function loadAdmin(){
+  db.collection("users").onSnapshot(snap => {
+    $("users").innerHTML = "";
+    snap.forEach(doc => {
+      const u = doc.data();
+      $("users").innerHTML += `
+        <div class="card">
+          ${u.email}<br>Balance: KES ${u.balance||0}<br>
+          Status: ${u.blocked ? "Blocked" : "Active"}
+          <button onclick="changeBalance('${doc.id}',${u.balance||0})">Add / Remove Balance</button>
+          <button class="red" onclick="toggleBlock('${doc.id}',${!!u.blocked})">
+            ${u.blocked ? "Unblock" : "Block"} User
+          </button>
+        </div>`;
+    });
+  });
+
+  db.collection("withdrawals").orderBy("createdAt","desc").onSnapshot(snap => {
+    $("withdrawals").innerHTML = snap.empty ? "Hakuna withdrawal." : "";
+    snap.forEach(doc => {
+      const w = doc.data();
+      $("withdrawals").innerHTML += `
+        <div class="card">${w.email}<br>${w.phone} | KES ${w.amount}<br>Status: ${w.status}
+        <button onclick="setWithdrawal('${doc.id}','approved')">Approve</button>
+        <button class="red" onclick="setWithdrawal('${doc.id}','rejected')">Reject</button></div>`;
+    });
+  });
+
+  db.collection("orders").orderBy("createdAt","desc").onSnapshot(snap => {
+    $("orders").innerHTML = snap.empty ? "Hakuna order." : "";
+    snap.forEach(doc => {
+      const o = doc.data();
+      $("orders").innerHTML += `<div class="card">${o.email}<br>${o.product} | KES ${o.price}</div>`;
+    });
+  });
+}
+
+async function changeBalance(uid,current){
+  const amount = Number(prompt("Weka amount. Mfano 500 kuongeza, -200 kupunguza:"));
+  if(!amount) return;
+  await db.collection("users").doc(uid).update({balance:current+amount});
+}
+async function toggleBlock(uid,blocked){
+  await db.collection("users").doc(uid).update({blocked:!blocked});
+}
+async function setWithdrawal(id,status){
+  await db.collection("withdrawals").doc(id).update({status:status});
+}
+</script>
+</body>
+</html>
